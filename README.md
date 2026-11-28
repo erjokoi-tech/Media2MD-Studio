@@ -65,6 +65,17 @@ File tài liệu ─────────────────► Trích x
 
 ## Cài đặt & chạy
 
+### Bản desktop cho macOS & Windows (không cần server)
+
+Tải tại trang **[Releases](https://github.com/erjokoi-tech/Media2MD-Studio/releases/latest)**:
+
+| Nền tảng | File | Cách dùng |
+|---|---|---|
+| macOS 13+ (Apple Silicon) | `Media2MD-Studio-macOS.zip` | Giải nén → `brew install ffmpeg` (nếu chưa có) → nhấp đúp `cai_dat_macOS.command` (lần đầu) → mở `Media2MD Studio.app` |
+| Windows 10 / 11 | `Media2MD-Studio-Windows.zip` | Cài Python 3.10+ (tích *Add Python to PATH*) → giải nén → nhấp đúp `CaiDat_Windows.bat` (lần đầu) → `Chay_Media2MD_Studio.bat` |
+
+> App macOS chưa được Apple notarize: lần đầu mở hãy **chuột phải → Open**, hoặc vào *System Settings → Privacy & Security → Open Anyway*. Trên Windows, nếu SmartScreen cảnh báo, chọn *More info → Run anyway*.
+
 ### Yêu cầu
 
 - Python **3.12** (khuyến nghị) và **ffmpeg** — hoặc chỉ cần **Docker**.
