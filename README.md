@@ -7,6 +7,8 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688)
 ![Docker](https://img.shields.io/badge/Docker-ready-2496ED)
 
+![Giao diện Media2MD Studio trên macOS](docs/1795857638005_image.png)
+
 **English summary:** Media2MD Studio is a self-hosted FastAPI web app that converts online video links (YouTube, Shorts, playlists, channels, TikTok, Facebook Reels), local video/audio files and documents (PDF, DOCX, XLSX, PPTX, HTML, CSV, SRT/VTT, JSON, TXT) into clean Markdown and plain text. It uses YouTube captions when available and falls back to local speech-to-text with Whisper (faster-whisper). No API key required. Vietnamese UI.
 
 ---
@@ -236,6 +238,7 @@ Media2MD-Studio/
 | Cloud Run timeout | Tăng `--timeout` (tối đa 3600s) hoặc chia nhỏ số link mỗi lần |
 | Bóc băng sai chính tả | Chọn đúng ngôn ngữ thay vì `auto`, dùng model lớn hơn |
 | Lần đầu chạy rất lâu | Đang tải model Whisper — chỉ xảy ra một lần |
+| `No module named 'faster_whisper'` / `mlx_whisper` (bản macOS/Windows) | Chưa cài thư viện bóc băng. Chạy `cai_dat_macOS.command` (Mac) hoặc `CaiDat_Windows.bat` (Windows) **trong đúng thư mục chứa app** rồi mở lại app |
 
 ## Sử dụng hợp pháp & bản quyền nội dung
 
