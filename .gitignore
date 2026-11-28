@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Môi trường & bí mật
+.env
+.env.*
+*.pem
+cookies.txt
+
+# Kết quả & file tạm
+outputs/
+Online_Videos/
+media2md_web_jobs/
+*.zip
+*.wav
+
+# Hệ điều hành / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
