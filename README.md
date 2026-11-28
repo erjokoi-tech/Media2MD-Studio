@@ -123,6 +123,7 @@ gcloud run deploy media2md-studio \
   --source . \
   --region asia-southeast1 \
   --memory 4Gi --cpu 2 --timeout 600 \
+  --max-instances 1 \
   --allow-unauthenticated
 ```
 
@@ -141,7 +142,7 @@ Không cần server: chép nội dung [PROMPT_GOOGLE_AI_STUDIO.txt](PROMPT_GOOGL
 2. **Chọn tuỳ chọn** (mục *2. Tuỳ chọn chuyển đổi*):
    - **Định dạng:** Cả .md và .txt / Chỉ Markdown / Chỉ Plain Text.
    - **Ngôn ngữ:** Tiếng Việt, English hoặc Tự động.
-   - **Model Whisper:** `large-v3-turbo` (chính xác nhất, nặng) → `medium` → `small` → `base` (nhanh, nhẹ).
+   - **Model Whisper:** `small` (mặc định bản web, nhanh trên CPU) → `base` (siêu nhẹ) → `medium` (chính xác hơn) → `large-v3-turbo` (chính xác nhất, cần RAM ≥ 4 GB).
    - Bật/tắt mốc thời gian, YAML frontmatter, ưu tiên phụ đề YouTube.
 3. Bấm **Bắt đầu chuyển đổi** và theo dõi nhật ký ở mục *3*.
 4. Khi xong, tải từng file hoặc bấm **Tải tất cả (.ZIP)**.
@@ -186,15 +187,14 @@ Server cung cấp REST API (tài liệu tương tác tự sinh tại `/docs`):
 |---|---|---|
 | `GET` | `/api/health` | Kiểm tra server |
 | `POST` | `/api/scan-channel` | Body JSON `{"url": "...", "max_items": 50}` → danh sách link trong kênh/playlist |
-| `POST` | `/api/convert` | `multipart/form-data`: `files`, `urls` (mỗi dòng 1 link), `output_format` (`md`/`txt`/`both`), `language`, `whisper_model`, `include_timestamps`, `include_frontmatter`, `prefer_captions`, `max_items` → `{"job_id": "..."}` |
-| `GET` | `/api/jobs/{job_id}` | Trạng thái, tiến độ, nhật ký, danh sách file |
+| `POST` | `/api/convert-stream` | `multipart/form-data`: `files`, `urls` (mỗi dòng 1 link), `output_format` (`md`/`txt`/`both`), `language`, `whisper_model`, `include_timestamps`, `include_frontmatter`, `prefer_captions`, `max_items`. Trả về luồng **NDJSON** (mỗi dòng 1 sự kiện `log` / `progress` / `done` / `error` / `ping`); sự kiện `done` chứa `job_id` và danh sách file |
 | `GET` | `/api/jobs/{job_id}/download/{file_path}` | Tải một file kết quả |
 | `GET` | `/api/jobs/{job_id}/download-all` | Tải tất cả dạng ZIP |
 
 Ví dụ:
 
 ```bash
-curl -X POST http://localhost:8000/api/convert \
+curl -N -X POST http://localhost:8000/api/convert-stream \
   -F "urls=https://www.youtube.com/watch?v=VIDEO_ID" \
   -F "output_format=both" -F "language=vi"
 ```
@@ -225,8 +225,10 @@ Media2MD-Studio/
 |---|---|---|
 | `PORT` | `8080` | Cổng server bên trong container |
 | Cổng Docker Compose | `8000:8080` | Truy cập từ máy host qua cổng 8000 |
+| `MAX_UPLOAD_MB` | `500` | Dung lượng tối đa mỗi file upload (MB), `0` = không giới hạn |
+| `PRELOAD_WHISPER_MODEL` (build arg) | trống | Đóng sẵn model Whisper vào Docker image, ví dụ `small` |
 | Thời gian giữ kết quả | 6 giờ | Job đã xong/lỗi quá 6 giờ sẽ bị xoá ở lần chuyển đổi kế tiếp |
-| Model Whisper mặc định | `large-v3-turbo` | Có thể chọn nhỏ hơn trên giao diện |
+| Model Whisper mặc định | `small` (web) / `large-v3-turbo` (desktop) | Đổi được trên giao diện |
 
 ## Xử lý sự cố
 
@@ -236,6 +238,9 @@ Media2MD-Studio/
 | Link TikTok/Facebook lỗi tải | Cập nhật `yt-dlp`: `pip install -U yt-dlp` rồi rebuild image; video riêng tư/cần đăng nhập sẽ không tải được |
 | Hết RAM / container bị kill | Chọn model `small`/`base` hoặc tăng RAM lên 4 GB+ |
 | Cloud Run timeout | Tăng `--timeout` (tối đa 3600s) hoặc chia nhỏ số link mỗi lần |
+| Cloud Run báo "Không tìm thấy tệp cần tải" khi bấm tải | Deploy với `--max-instances 1` để mọi request vào cùng 1 máy chủ (xem HUONG_DAN_DEPLOY_WEB.md) |
+| Link YouTube lỗi "Sign in to confirm you're not a bot" trên Cloud Run | YouTube chặn IP máy chủ đám mây; dùng bản desktop hoặc tải file về rồi upload |
+| Upload báo vượt giới hạn MB | Tăng biến môi trường `MAX_UPLOAD_MB` |
 | Bóc băng sai chính tả | Chọn đúng ngôn ngữ thay vì `auto`, dùng model lớn hơn |
 | Lần đầu chạy rất lâu | Đang tải model Whisper — chỉ xảy ra một lần |
 | `No module named 'faster_whisper'` / `mlx_whisper` (bản macOS/Windows) | Chưa cài thư viện bóc băng. Chạy `cai_dat_macOS.command` (Mac) hoặc `CaiDat_Windows.bat` (Windows) **trong đúng thư mục chứa app** rồi mở lại app |

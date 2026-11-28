@@ -18,8 +18,15 @@ gcloud run deploy media2md-studio \
   --memory 4Gi \
   --cpu 2 \
   --timeout 600 \
+  --max-instances 1 \
   --allow-unauthenticated
 ```
+
+**Ghi chú cấu hình Cloud Run:**
+- Bản web dùng kiểu **stream** (`/api/convert-stream`): kết nối giữ mở suốt lúc xử lý nên Cloud Run cấp đủ CPU, không cần bật `--no-cpu-throttling`.
+- `--max-instances 1`: file kết quả nằm trên ổ tạm của 1 máy chủ. Nếu Cloud Run mở thêm máy thứ 2, bấm tải có thể báo "Không tìm thấy tệp cần tải". Tham số này cũng giới hạn chi phí khi bị người lạ dùng.
+- Nên đặt **Budget alert** trong Google Cloud Billing để được báo khi chi phí vượt mức.
+- Giới hạn dung lượng mỗi file upload: biến môi trường `MAX_UPLOAD_MB` (mặc định 500), ví dụ thêm `--set-env-vars MAX_UPLOAD_MB=200`.
 
 ## Cách 3: Chạy bằng Docker trên VPS riêng
 ```bash

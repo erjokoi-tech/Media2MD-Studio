@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import shutil
 import tempfile
@@ -26,6 +27,10 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 JOBS_ROOT = Path(tempfile.gettempdir()) / "media2md_web_jobs"
 JOBS_ROOT.mkdir(parents=True, exist_ok=True)
+
+# Giới hạn dung lượng mỗi file upload (MB). Đổi bằng biến môi trường MAX_UPLOAD_MB, 0 = không giới hạn.
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "500"))
+UPLOAD_CHUNK = 1024 * 1024
 
 app = FastAPI(title="Media2MD Studio Web", version="1.1.0")
 if STATIC_DIR.exists():
@@ -110,11 +115,24 @@ async def convert_stream(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     inputs: list[Path | str] = []
+    limit_bytes = MAX_UPLOAD_MB * 1024 * 1024
     for uf in files:
         if not uf.filename:
             continue
         dest = upload_dir / Path(uf.filename).name
-        dest.write_bytes(await uf.read())
+        written = 0
+        # Ghi từng phần ra đĩa thay vì đọc cả file vào RAM (tránh server bị kill với video lớn)
+        with dest.open("wb") as fh:
+            while chunk := await uf.read(UPLOAD_CHUNK):
+                written += len(chunk)
+                if limit_bytes and written > limit_bytes:
+                    fh.close()
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Tệp '{uf.filename}' vượt quá giới hạn {MAX_UPLOAD_MB} MB.",
+                    )
+                fh.write(chunk)
         inputs.append(dest)
     for line in urls.splitlines():
         token = line.strip()

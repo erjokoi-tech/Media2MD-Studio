@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -403,11 +404,35 @@ def _format_segments_markdown(segments: list[tuple[float, str]], include_timesta
 _FASTER_WHISPER_CACHE: dict[str, object] = {}
 
 
+
+def _missing_engine_message() -> str:
+    if sys.platform == "darwin":
+        how = "Nhấp đúp file 'cai_dat_macOS.command' trong thư mục chứa app (chỉ cần làm 1 lần), rồi mở lại app."
+    elif sys.platform.startswith("win"):
+        how = "Nhấp đúp file 'CaiDat_Windows.bat' trong thư mục chứa app (chỉ cần làm 1 lần), rồi mở lại app."
+    else:
+        how = "Chạy: pip install -r requirements_web.txt (hoặc build lại Docker image)."
+    return (
+        "Chưa cài bộ bóc băng giọng nói (mlx-whisper / faster-whisper) cho Python đang chạy app "
+        f"({sys.executable}). {how}"
+    )
+
+
+def _ensure_whisper_engine() -> None:
+    """Báo lỗi dễ hiểu ngay từ đầu nếu máy chưa cài bộ bóc băng, thay vì lỗi 'No module named ...'."""
+    import importlib.util
+
+    if importlib.util.find_spec("mlx_whisper") or importlib.util.find_spec("faster_whisper"):
+        return
+    raise RuntimeError(_missing_engine_message())
+
+
 def _transcribe_media(
     path: Path,
     options: ConvertOptions,
     on_status: Callable[[str], None] | None = None,
 ) -> tuple[str, dict[str, str]]:
+    _ensure_whisper_engine()
     with tempfile.TemporaryDirectory(prefix="media2md_") as tmp:
         wav_path = Path(tmp) / "audio.wav"
         if on_status:
@@ -417,7 +442,7 @@ def _transcribe_media(
         fallback_text = ""
         used_engine = options.whisper_model
         try:
-            import mlx_whisper
+            import mlx_whisper  # noqa: F401  (chỉ có trên Mac Apple Silicon)
 
             if on_status:
                 on_status(f"Đang bóc băng bằng mlx-whisper ({options.whisper_model})...")
@@ -429,7 +454,7 @@ def _transcribe_media(
             result = mlx_whisper.transcribe(str(wav_path), **kwargs)
             raw_segments = [(float(seg.get("start", 0.0)), (seg.get("text") or "").strip()) for seg in (result.get("segments") or [])]
             fallback_text = (result.get("text") or "").strip()
-        except ImportError:
+        except (ImportError, OSError, RuntimeError):
             from faster_whisper import WhisperModel
 
             fw_name = _map_faster_whisper_model(options.whisper_model)
