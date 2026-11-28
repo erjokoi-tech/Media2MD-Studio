@@ -1,0 +1,19 @@
+Build a sleek, modern Vietnamese web app named "Media2MD Studio" using Gemini API (gemini-2.5-flash) to convert uploaded Video (MP4, MOV, WebM), Audio (MP3, M4A, WAV), and Documents (PDF, TXT, HTML, CSV, SRT, MD) into clean Markdown (.md) and Plain Text (.txt) files.
+
+Requirements:
+1. UI Language: Vietnamese, clean dark-mode dashboard layout with responsive design.
+2. Input Panel:
+   - Drag-and-drop multi-file uploader supporting Video, Audio, PDF, and text files.
+   - Optional YouTube URL input field (pass to Gemini multimodal understanding when provided).
+3. Conversion Options:
+   - Output format selector: "Cả .md và .txt", "Chỉ Markdown (.md)", "Chỉ Plain Text (.txt)".
+   - Language selector: "Tiếng Việt", "English", "Tự động".
+   - Toggles: "Kèm mốc thời gian (Video/Audio)", "Kèm YAML Frontmatter (.md)".
+4. Processing with Gemini API:
+   - For Video/Audio: accurately transcribe speech into well-punctuated paragraphs, remove filler hallucinations, and include [MM:SS] timestamps when enabled.
+   - For PDF/Documents: extract structured Markdown preserving headings, lists, and tables cleanly.
+   - Convert Markdown to clean Plain Text (.txt) by stripping Markdown symbols and frontmatter.
+5. Output Panel:
+   - Live progress bar and status log.
+   - Tabbed preview (Markdown & Plain Text) with Copy button.
+   - Download buttons for individual .md / .txt files and "Tải tất cả (.ZIP)" using JSZip.
