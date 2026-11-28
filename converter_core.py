@@ -400,9 +400,18 @@ def _format_segments_markdown(segments: list[tuple[float, str]], include_timesta
     return body
 
 
-def _transcribe_media(path: Path, options: ConvertOptions) -> tuple[str, dict[str, str]]:
+_FASTER_WHISPER_CACHE: dict[str, object] = {}
+
+
+def _transcribe_media(
+    path: Path,
+    options: ConvertOptions,
+    on_status: Callable[[str], None] | None = None,
+) -> tuple[str, dict[str, str]]:
     with tempfile.TemporaryDirectory(prefix="media2md_") as tmp:
         wav_path = Path(tmp) / "audio.wav"
+        if on_status:
+            on_status("Đang tách luồng âm thanh 16kHz bằng FFmpeg...")
         duration = _extract_audio_wav(path, wav_path)
         raw_segments: list[tuple[float, str]] = []
         fallback_text = ""
@@ -410,6 +419,8 @@ def _transcribe_media(path: Path, options: ConvertOptions) -> tuple[str, dict[st
         try:
             import mlx_whisper
 
+            if on_status:
+                on_status(f"Đang bóc băng bằng mlx-whisper ({options.whisper_model})...")
             kwargs = {"path_or_hf_repo": options.whisper_model, "condition_on_previous_text": False, "no_speech_threshold": 0.6, "verbose": False}
             if options.language and options.language != "auto":
                 kwargs["language"] = options.language
@@ -423,7 +434,14 @@ def _transcribe_media(path: Path, options: ConvertOptions) -> tuple[str, dict[st
 
             fw_name = _map_faster_whisper_model(options.whisper_model)
             used_engine = f"faster-whisper ({fw_name})"
-            model = WhisperModel(fw_name, device="auto", compute_type="int8")
+            model = _FASTER_WHISPER_CACHE.get(fw_name)
+            if model is None:
+                if on_status:
+                    on_status(f"Đang tải & nạp model Whisper '{fw_name}' (chỉ mất lần đầu)...")
+                model = WhisperModel(fw_name, device="auto", compute_type="int8")
+                _FASTER_WHISPER_CACHE[fw_name] = model
+            if on_status:
+                on_status(f"Đang bóc băng giọng nói ({format_timestamp(duration)})...")
             fw_kwargs = {"condition_on_previous_text": False, "vad_filter": True}
             if options.language and options.language != "auto":
                 fw_kwargs["language"] = options.language
@@ -537,7 +555,12 @@ def expand_url_items(url: str, max_items: int = 0) -> list[str]:
         return [url]
 
 
-def convert_file(source_path: Path, output_dir: Path, options: ConvertOptions | None = None) -> ConvertResult:
+def convert_file(
+    source_path: Path,
+    output_dir: Path,
+    options: ConvertOptions | None = None,
+    on_status: Callable[[str], None] | None = None,
+) -> ConvertResult:
     opts = options or ConvertOptions()
     t0 = time.time()
     cat = classify_file(source_path)
@@ -551,7 +574,12 @@ def convert_file(source_path: Path, output_dir: Path, options: ConvertOptions | 
     if not opts.overwrite and all(p.exists() and p.stat().st_size > 0 for p in expected):
         return ConvertResult(source=source_path, category=cat, outputs=expected, skipped=True, elapsed_sec=time.time() - t0)
     try:
-        body, extra_meta = _transcribe_media(source_path, opts) if cat in ("video", "audio") else (_extract_document_body(source_path), {})
+        if cat in ("video", "audio"):
+            body, extra_meta = _transcribe_media(source_path, opts, on_status=on_status)
+        else:
+            if on_status:
+                on_status(f"Đang trích xuất tài liệu {source_path.name}...")
+            body, extra_meta = _extract_document_body(source_path), {}
         md_doc = (_wrap_frontmatter(stem, source_path.name, cat, extra_meta) if opts.include_frontmatter else "") + f"# {stem}\n\n{body}\n"
         written: list[Path] = []
         if want_md:
@@ -565,12 +593,19 @@ def convert_file(source_path: Path, output_dir: Path, options: ConvertOptions | 
         return ConvertResult(source=source_path, category=cat, elapsed_sec=time.time() - t0, error=str(exc))
 
 
-def convert_url(url: str, output_dir: Path, options: ConvertOptions | None = None) -> ConvertResult:
+def convert_url(
+    url: str,
+    output_dir: Path,
+    options: ConvertOptions | None = None,
+    on_status: Callable[[str], None] | None = None,
+) -> ConvertResult:
     opts = options or ConvertOptions()
     t0 = time.time()
     clean_url = url.strip()
     output_dir.mkdir(parents=True, exist_ok=True)
     try:
+        if on_status:
+            on_status("Đang lấy thông tin video từ link...")
         meta = _extract_url_metadata(clean_url)
         stem = sanitize_filename(f"[{meta['platform']}] {meta['title']}")
         want_md, want_txt = opts.output_format in ("md", "both"), opts.output_format in ("txt", "both")
@@ -582,6 +617,8 @@ def convert_url(url: str, output_dir: Path, options: ConvertOptions | None = Non
         body, method = "", "faster-whisper"
         yt_id = extract_youtube_id(clean_url)
         if yt_id and opts.prefer_captions:
+            if on_status:
+                on_status("Đang kiểm tra phụ đề có sẵn trên YouTube...")
             cap_res = _fetch_youtube_captions(yt_id, opts.language)
             if cap_res:
                 segs, cap_lang = cap_res
@@ -589,8 +626,10 @@ def convert_url(url: str, output_dir: Path, options: ConvertOptions | None = Non
                 method = f"youtube-captions ({cap_lang})"
         if not body:
             with tempfile.TemporaryDirectory(prefix="media2md_url_") as tmp:
+                if on_status:
+                    on_status(f"Đang tải luồng âm thanh từ {meta['platform']}...")
                 audio_file = _download_url_audio(clean_url, Path(tmp))
-                body, wmeta = _transcribe_media(audio_file, opts)
+                body, wmeta = _transcribe_media(audio_file, opts, on_status=on_status)
                 if meta["duration"] == "N/A" and wmeta.get("duration"):
                     meta["duration"] = wmeta["duration"]
                 method = f"yt-dlp + {wmeta.get('model', opts.whisper_model)}"
@@ -617,6 +656,7 @@ def convert_batch(
     options: ConvertOptions | None = None,
     on_progress: Callable[[int, int, ConvertResult], None] | None = None,
     max_items: int = 0,
+    on_status: Callable[[str], None] | None = None,
 ) -> list[ConvertResult]:
     opts = options or ConvertOptions()
     jobs: list[tuple[str, Path | str, Path]] = []
@@ -639,7 +679,13 @@ def convert_batch(
     results: list[ConvertResult] = []
     total = len(jobs)
     for idx, (kind, src, out_dir) in enumerate(jobs, 1):
-        res = convert_url(str(src), out_dir, opts) if kind == "url" else convert_file(Path(src), out_dir, opts)
+        if on_status:
+            on_status(f"[{idx}/{total}] Bắt đầu xử lý: {src if kind == 'url' else Path(src).name}")
+        res = (
+            convert_url(str(src), out_dir, opts, on_status=on_status)
+            if kind == "url"
+            else convert_file(Path(src), out_dir, opts, on_status=on_status)
+        )
         results.append(res)
         if on_progress:
             on_progress(idx, total, res)

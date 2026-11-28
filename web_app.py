@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Media2MD Studio - Web Server (FastAPI) chuẩn Firebase Studio / Google Cloud Run."""
+"""Media2MD Studio - Web Server (FastAPI) tối ưu cho Google Cloud Run (Streaming NDJSON giữ 100% CPU)."""
 
 from __future__ import annotations
 
+import json
+import queue
 import shutil
 import tempfile
 import threading
@@ -14,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -25,7 +27,7 @@ STATIC_DIR = APP_DIR / "static"
 JOBS_ROOT = Path(tempfile.gettempdir()) / "media2md_web_jobs"
 JOBS_ROOT.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="Media2MD Studio Web", version="1.0.0")
+app = FastAPI(title="Media2MD Studio Web", version="1.1.0")
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -66,13 +68,13 @@ class ScanChannelRequest(BaseModel):
 def home() -> HTMLResponse:
     index_file = STATIC_DIR / "index.html"
     if not index_file.exists():
-        raise HTTPException(status_code=404, detail="Không tìm thấy giao diện index.html")
+        raise HTTPException(status_code=404, detail="Không tìm thấy giao diện static/index.html")
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "Media2MD Studio Web"}
+    return {"status": "ok", "service": "Media2MD Studio Web 1.1"}
 
 
 @app.post("/api/scan-channel")
@@ -87,18 +89,19 @@ def scan_channel(req: ScanChannelRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Không quét được kênh: {exc}")
 
 
-@app.post("/api/convert")
-async def start_convert(
+@app.post("/api/convert-stream")
+async def convert_stream(
     files: list[UploadFile] = File(default=[]),
     urls: str = Form(default=""),
     output_format: str = Form(default="both"),
     language: str = Form(default="vi"),
-    whisper_model: str = Form(default="large-v3-turbo"),
+    whisper_model: str = Form(default="small"),
     include_timestamps: bool = Form(default=True),
     include_frontmatter: bool = Form(default=True),
     prefer_captions: bool = Form(default=True),
     max_items: int = Form(default=50),
-) -> dict[str, str]:
+) -> StreamingResponse:
+    """Giữ kết nối HTTP mở trong suốt quá trình xử lý để Google Cloud Run cấp 100% CPU và stream log thời gian thực."""
     _cleanup_old_jobs()
     job_id = uuid.uuid4().hex[:12]
     work_dir = JOBS_ROOT / job_id
@@ -123,7 +126,6 @@ async def start_convert(
         raise HTTPException(status_code=400, detail="Hãy tải lên ít nhất 1 tệp hoặc dán ít nhất 1 đường dẫn hợp lệ.")
 
     job = WebJob(job_id=job_id, work_dir=work_dir, out_dir=out_dir, status="running")
-    job.logs.append(f"Đã nhận {len(inputs)} nguồn đầu vào. Đang xử lý...")
     with JOBS_LOCK:
         JOBS[job_id] = job
 
@@ -137,58 +139,85 @@ async def start_convert(
         overwrite=True,
     )
 
-    def _run_job() -> None:
-        try:
-            def _on_progress(idx: int, total: int, res: cc.ConvertResult) -> None:
-                with JOBS_LOCK:
-                    job.total, job.completed = total, idx
-                    status = "BỎ QUA" if res.skipped else (f"LỖI: {res.error}" if res.error else f"XONG ({res.elapsed_sec:.1f}s)")
-                    job.logs.append(f"[{idx}/{total}] [{res.category.upper()}] {res.display_name} -> {status}")
+    ev_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
 
-            cc.convert_batch(inputs, out_dir, opts, on_progress=_on_progress, max_items=max(0, max_items))
+    def _emit(payload: dict[str, Any]) -> None:
+        ev_q.put(payload)
+
+    def _worker() -> None:
+        try:
+            _emit({"type": "log", "message": f"Đã nhận {len(inputs)} nguồn đầu vào (Model: {whisper_model})."})
+
+            def _on_status(msg: str) -> None:
+                _emit({"type": "log", "message": msg})
+
+            def _on_progress(idx: int, total: int, res: cc.ConvertResult) -> None:
+                status = "BỎ QUA" if res.skipped else (f"LỖI: {res.error}" if res.error else f"XONG ({res.elapsed_sec:.1f}s)")
+                _emit({
+                    "type": "progress",
+                    "completed": idx,
+                    "total": total,
+                    "message": f"[{idx}/{total}] [{res.category.upper()}] {res.display_name} -> {status}",
+                })
+
+            cc.convert_batch(
+                inputs,
+                out_dir,
+                opts,
+                on_progress=_on_progress,
+                max_items=max(0, max_items),
+                on_status=_on_status,
+            )
             out_files = sorted([str(p.relative_to(out_dir)).replace("\\", "/") for p in out_dir.rglob("*") if p.is_file()])
             with JOBS_LOCK:
-                job.files, job.status = out_files, "done"
-                job.logs.append(f"Hoàn tất! Đã tạo {len(out_files)} tệp kết quả.")
+                job.files = out_files
+                job.status = "done"
+            _emit({"type": "done", "job_id": job_id, "files": out_files, "message": f"Hoàn tất! Đã tạo {len(out_files)} tệp kết quả."})
         except Exception as exc:
             with JOBS_LOCK:
                 job.status = "error"
-                job.logs.append(f"LỖI HỆ THỐNG: {exc}")
+            _emit({"type": "error", "message": f"LỖI HỆ THỐNG: {exc}"})
+        finally:
+            ev_q.put(None)
 
-    threading.Thread(target=_run_job, daemon=True).start()
-    return {"job_id": job_id}
+    threading.Thread(target=_worker, daemon=True).start()
 
+    def _event_generator():
+        while True:
+            try:
+                item = ev_q.get(timeout=15)
+                if item is None:
+                    break
+                yield (json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8")
+            except queue.Empty:
+                # Gửi nhịp giữ kết nối để Cloud Run / trình duyệt không bị timeout
+                yield (json.dumps({"type": "ping"}) + "\n").encode("utf-8")
 
-@app.get("/api/jobs/{job_id}")
-def get_job(job_id: str) -> dict[str, Any]:
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
-        return {"job_id": job.job_id, "status": job.status, "total": job.total, "completed": job.completed, "logs": job.logs, "files": job.files}
+    return StreamingResponse(
+        _event_generator(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/jobs/{job_id}/download/{file_path:path}")
 def download_file(job_id: str, file_path: str) -> FileResponse:
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
-    target = (job.out_dir / file_path).resolve()
-    if not str(target).startswith(str(job.out_dir.resolve())) or not target.is_file():
+    out_dir = JOBS_ROOT / job_id / "outputs"
+    target = (out_dir / file_path).resolve()
+    if not str(target).startswith(str(out_dir.resolve())) or not target.is_file():
         raise HTTPException(status_code=404, detail="Không tìm thấy tệp cần tải.")
     return FileResponse(path=str(target), filename=target.name)
 
 
 @app.get("/api/jobs/{job_id}/download-all")
 def download_all_zip(job_id: str) -> FileResponse:
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-    if not job:
+    work_dir = JOBS_ROOT / job_id
+    out_dir = work_dir / "outputs"
+    if not out_dir.is_dir():
         raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
-    zip_path = job.work_dir / f"Media2MD_{job_id}.zip"
+    zip_path = work_dir / f"Media2MD_{job_id}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in sorted(job.out_dir.rglob("*")):
+        for f in sorted(out_dir.rglob("*")):
             if f.is_file():
-                zf.write(f, arcname=str(f.relative_to(job.out_dir)))
+                zf.write(f, arcname=str(f.relative_to(out_dir)))
     return FileResponse(path=str(zip_path), filename=f"Media2MD_{job_id}.zip", media_type="application/zip")
