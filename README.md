@@ -5,7 +5,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/erjokoi-tech/Media2MD-Studio/releases/latest"><img src="https://img.shields.io/github/v/release/erjokoi-tech/Media2MD-Studio?label=Phiên%20bản&color=0ea5e9" alt="Release"></a>
+  <a href="https://github.com/erjokoi-tech/Media2MD-Studio/releases/latest"><img src="https://img.shields.io/github/v/release/erjokoi-tech/Media2MD-Studio?label=Release&color=0ea5e9" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-eab308" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/Nền%20tảng-macOS%20%7C%20Windows%20%7C%20Cloud%20Run-22c55e" alt="Platforms">
   <img src="https://img.shields.io/badge/Python-3.10%2B%20%7C%203.12-3b82f6" alt="Python">
   <img src="https://img.shields.io/badge/OCR-Tiếng%20Việt%20(Vision%20%2F%20Tesseract)-f59e0b" alt="Vietnamese OCR">
