@@ -1,11 +1,7 @@
-.git
-.venv
-venv
-__pycache__
+.venv/
+__pycache__/
 *.pyc
-.env
-.env.*
-*.zip
-outputs
-Online_Videos
 .DS_Store
+.git/
+desktop/
+*.zip
