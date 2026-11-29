@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Media2MD Studio - Web Server (FastAPI) tối ưu cho Google Cloud Run (Streaming NDJSON giữ 100% CPU)."""
+"""
+Media2MD Studio - Web Server v1.2 (FastAPI, chuẩn bảo mật cho Google Cloud Run)
+- Bảo vệ bằng mật khẩu môi trường APP_PASSWORD (không lưu mật khẩu trong mã nguồn)
+- Ghi tệp upload theo từng khối 1 MB (streaming) + giới hạn dung lượng chống tràn RAM
+- Streaming NDJSON giữ 100% CPU trên Cloud Run & tự ngủ về 0 đồng khi rảnh
+"""
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import queue
@@ -16,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -28,11 +34,12 @@ STATIC_DIR = APP_DIR / "static"
 JOBS_ROOT = Path(tempfile.gettempdir()) / "media2md_web_jobs"
 JOBS_ROOT.mkdir(parents=True, exist_ok=True)
 
-# Giới hạn dung lượng mỗi file upload (MB). Đổi bằng biến môi trường MAX_UPLOAD_MB, 0 = không giới hạn.
-MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "500"))
-UPLOAD_CHUNK = 1024 * 1024
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
+MAX_URLS_PER_JOB = int(os.environ.get("MAX_URLS_PER_JOB", "50"))
+UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB / khối
 
-app = FastAPI(title="Media2MD Studio Web", version="1.1.0")
+app = FastAPI(title="Media2MD Studio Web", version="1.2.0")
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -43,9 +50,6 @@ class WebJob:
     work_dir: Path
     out_dir: Path
     status: str = "queued"
-    total: int = 0
-    completed: int = 0
-    logs: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
 
@@ -54,7 +58,15 @@ JOBS: dict[str, WebJob] = {}
 JOBS_LOCK = threading.Lock()
 
 
-def _cleanup_old_jobs(max_age_sec: int = 3600 * 6) -> None:
+def _verify_password(provided: str | None) -> None:
+    if not APP_PASSWORD:
+        return
+    token = (provided or "").strip()
+    if not token or not hmac.compare_digest(token, APP_PASSWORD):
+        raise HTTPException(status_code=401, detail="Sai hoặc thiếu mật khẩu truy cập. Vui lòng nhập đúng mật khẩu ở đầu trang.")
+
+
+def _cleanup_old_jobs(max_age_sec: int = 3600 * 3) -> None:
     now = time.time()
     with JOBS_LOCK:
         stale = [jid for jid, j in JOBS.items() if now - j.created_at > max_age_sec and j.status in ("done", "error")]
@@ -62,6 +74,24 @@ def _cleanup_old_jobs(max_age_sec: int = 3600 * 6) -> None:
             job = JOBS.pop(jid, None)
             if job:
                 shutil.rmtree(job.work_dir, ignore_errors=True)
+
+
+async def _save_upload_streaming(uf: UploadFile, dest: Path, max_bytes: int) -> None:
+    written = 0
+    with dest.open("wb") as out_f:
+        while True:
+            chunk = await uf.read(UPLOAD_CHUNK_SIZE)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_bytes:
+                out_f.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Tệp '{uf.filename}' vượt quá giới hạn cho phép ({MAX_UPLOAD_MB} MB/tệp).",
+                )
+            out_f.write(chunk)
 
 
 class ScanChannelRequest(BaseModel):
@@ -79,19 +109,33 @@ def home() -> HTMLResponse:
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "Media2MD Studio Web 1.1"}
+    return {"status": "ok", "service": "Media2MD Studio Web 1.2"}
+
+
+@app.get("/api/config")
+def public_config() -> dict[str, Any]:
+    return {
+        "require_password": bool(APP_PASSWORD),
+        "max_upload_mb": MAX_UPLOAD_MB,
+        "max_urls_per_job": MAX_URLS_PER_JOB,
+    }
 
 
 @app.post("/api/scan-channel")
-def scan_channel(req: ScanChannelRequest) -> dict[str, Any]:
+def scan_channel(
+    req: ScanChannelRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _verify_password(x_app_password)
     url = req.url.strip()
     if not cc.is_url(url):
         raise HTTPException(status_code=400, detail="Đường dẫn không hợp lệ (cần bắt đầu bằng http:// hoặc https://).")
+    limit = min(max(1, req.max_items), MAX_URLS_PER_JOB) if req.max_items > 0 else MAX_URLS_PER_JOB
     try:
-        links = cc.fetch_channel_links(url, max_items=max(0, req.max_items))
+        links = cc.fetch_channel_links(url, max_items=limit)
         return {"count": len(links), "links": links}
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Không quét được kênh: {exc}")
+        raise HTTPException(status_code=500, detail=f"Không quét được kênh: {cc.friendly_error_message(exc)}")
 
 
 @app.post("/api/convert-stream")
@@ -105,39 +149,38 @@ async def convert_stream(
     include_frontmatter: bool = Form(default=True),
     prefer_captions: bool = Form(default=True),
     max_items: int = Form(default=50),
+    x_app_password: str | None = Header(default=None),
 ) -> StreamingResponse:
-    """Giữ kết nối HTTP mở trong suốt quá trình xử lý để Google Cloud Run cấp 100% CPU và stream log thời gian thực."""
+    _verify_password(x_app_password)
     _cleanup_old_jobs()
+
     job_id = uuid.uuid4().hex[:12]
     work_dir = JOBS_ROOT / job_id
     upload_dir, out_dir = work_dir / "uploads", work_dir / "outputs"
     upload_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
     inputs: list[Path | str] = []
-    limit_bytes = MAX_UPLOAD_MB * 1024 * 1024
-    for uf in files:
-        if not uf.filename:
-            continue
-        dest = upload_dir / Path(uf.filename).name
-        written = 0
-        # Ghi từng phần ra đĩa thay vì đọc cả file vào RAM (tránh server bị kill với video lớn)
-        with dest.open("wb") as fh:
-            while chunk := await uf.read(UPLOAD_CHUNK):
-                written += len(chunk)
-                if limit_bytes and written > limit_bytes:
-                    fh.close()
-                    shutil.rmtree(work_dir, ignore_errors=True)
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"Tệp '{uf.filename}' vượt quá giới hạn {MAX_UPLOAD_MB} MB.",
-                    )
-                fh.write(chunk)
-        inputs.append(dest)
-    for line in urls.splitlines():
-        token = line.strip()
-        if token and cc.is_url(token):
-            inputs.append(token)
+    try:
+        for uf in files:
+            if not uf.filename:
+                continue
+            dest = upload_dir / Path(uf.filename).name
+            await _save_upload_streaming(uf, dest, max_bytes)
+            inputs.append(dest)
+    except HTTPException:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
+
+    url_list = [line.strip() for line in urls.splitlines() if line.strip() and cc.is_url(line.strip())]
+    if len(url_list) > MAX_URLS_PER_JOB:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Mỗi lần xử lý tối đa {MAX_URLS_PER_JOB} đường dẫn để đảm bảo ổn định máy chủ.",
+        )
+    inputs.extend(url_list)
 
     if not inputs:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -156,6 +199,7 @@ async def convert_stream(
         prefer_captions=prefer_captions,
         overwrite=True,
     )
+    effective_limit = min(max(1, max_items), MAX_URLS_PER_JOB) if max_items > 0 else MAX_URLS_PER_JOB
 
     ev_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
 
@@ -183,7 +227,7 @@ async def convert_stream(
                 out_dir,
                 opts,
                 on_progress=_on_progress,
-                max_items=max(0, max_items),
+                max_items=effective_limit,
                 on_status=_on_status,
             )
             out_files = sorted([str(p.relative_to(out_dir)).replace("\\", "/") for p in out_dir.rglob("*") if p.is_file()])
@@ -194,7 +238,7 @@ async def convert_stream(
         except Exception as exc:
             with JOBS_LOCK:
                 job.status = "error"
-            _emit({"type": "error", "message": f"LỖI HỆ THỐNG: {exc}"})
+            _emit({"type": "error", "message": f"LỖI HỆ THỐNG: {cc.friendly_error_message(exc)}"})
         finally:
             ev_q.put(None)
 
@@ -208,7 +252,6 @@ async def convert_stream(
                     break
                 yield (json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8")
             except queue.Empty:
-                # Gửi nhịp giữ kết nối để Cloud Run / trình duyệt không bị timeout
                 yield (json.dumps({"type": "ping"}) + "\n").encode("utf-8")
 
     return StreamingResponse(
@@ -219,7 +262,12 @@ async def convert_stream(
 
 
 @app.get("/api/jobs/{job_id}/download/{file_path:path}")
-def download_file(job_id: str, file_path: str) -> FileResponse:
+def download_file(
+    job_id: str,
+    file_path: str,
+    x_app_password: str | None = Header(default=None),
+) -> FileResponse:
+    _verify_password(x_app_password)
     out_dir = JOBS_ROOT / job_id / "outputs"
     target = (out_dir / file_path).resolve()
     if not str(target).startswith(str(out_dir.resolve())) or not target.is_file():
@@ -228,7 +276,11 @@ def download_file(job_id: str, file_path: str) -> FileResponse:
 
 
 @app.get("/api/jobs/{job_id}/download-all")
-def download_all_zip(job_id: str) -> FileResponse:
+def download_all_zip(
+    job_id: str,
+    x_app_password: str | None = Header(default=None),
+) -> FileResponse:
+    _verify_password(x_app_password)
     work_dir = JOBS_ROOT / job_id
     out_dir = work_dir / "outputs"
     if not out_dir.is_dir():
