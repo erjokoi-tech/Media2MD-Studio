@@ -1030,7 +1030,7 @@ def _format_segments_markdown(segments: list[tuple[float, str]], include_timesta
         paras.append(" ".join(buf))
     body = "## Nội dung chuyển đổi\n\n" + "\n\n".join(paras)
     if include_timestamps and segments:
-        ts_lines = [f"- **[{format_timestamp(s)}]** {re.sub(r'\\s+', ' ', t).strip()}" for s, t in segments if t.strip()]
+        ts_lines = [f"- **[{format_timestamp(s)}]** {' '.join(t.split())}" for s, t in segments if t.strip()]
         body += "\n\n## Chi tiết theo mốc thời gian\n\n" + "\n".join(ts_lines)
     return body
 
